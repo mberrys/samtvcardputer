@@ -49,6 +49,20 @@ void Remote::commitChannel() {
     logf("TX OK 0x%02X ch-commit", actionInfo(Action::Ok).code);
 }
 
+void Remote::cancelChannel() {
+    chan_.clear();
+    chanDeadline_ = 0;
+}
+
+void Remote::firePendingTap(uint32_t now) {
+    if (pendingKey_ == 0) return;
+    Action a     = pendingTap_;
+    pendingKey_  = 0;
+    pendingTap_  = Action::None;
+    pendingHold_ = Action::None;
+    fire(a, now, false);
+}
+
 void Remote::fire(Action a, uint32_t now, bool repeat) {
     if (a == Action::None) return;
     const ActionInfo& inf = actionInfo(a);
@@ -61,7 +75,9 @@ void Remote::fire(Action a, uint32_t now, bool repeat) {
     }
 
     if (isDigitAction(a)) {
-        if (chan_.size() >= kMaxDigits) chan_.clear();
+        // Buffer full: confirm what the TV already received before starting a
+        // new entry, so screen and TV never disagree about the typed channel.
+        if (chan_.size() >= kMaxDigits) commitChannel();
         chan_.push_back((char)('0' + digitOf(a)));
         chanDeadline_ = now + kChannelCommitMs;
         send(inf.code);
@@ -70,14 +86,12 @@ void Remote::fire(Action a, uint32_t now, bool repeat) {
     }
 
     if (!chan_.empty()) {
-        if (a == Action::Back) {
-            chan_.clear();  // BSP cancels the digit entry (TV sees the same Back)
-            chanDeadline_ = 0;
-        } else if (a != Action::Ok) {
-            commitChannel();  // any other key confirms the typed channel first
+        if (a == Action::Back || a == Action::Exit || a == Action::Ok) {
+            // BSP / hold-BSP cancel the digit entry (the TV gets the same
+            // Back / Exit); OK confirms it itself.
+            cancelChannel();
         } else {
-            chan_.clear();
-            chanDeadline_ = 0;
+            commitChannel();  // any other key confirms the typed channel first
         }
     }
 
@@ -92,11 +106,21 @@ void Remote::update(const KeyState& keys, uint32_t now) {
         keymap::Binding b = keymap::lookup(k, keys.fn, keys.opt);
         if (b.tap == Action::None) continue;
 
+        // Another key went down while a tap/hold key is still undecided: treat
+        // that one as a short press so it is not lost.
+        firePendingTap(now);
         repeatAction_ = Action::None;
-        heldKey_      = k;
-        holdAction_   = b.hold;
-        holdStart_    = now;
-        holdFired_    = false;
+
+        if (b.hold != Action::None) {
+            // Tap/hold key: send nothing yet. The tap code goes out on release,
+            // the hold code after kHoldMs, so a long press never sends both
+            // (hold P used to send POWER then PWR OLD = two power toggles).
+            pendingKey_  = k;
+            pendingTap_  = b.tap;
+            pendingHold_ = b.hold;
+            pendingAt_   = now;
+            continue;
+        }
 
         fire(b.tap, now, false);
 
@@ -108,18 +132,16 @@ void Remote::update(const KeyState& keys, uint32_t now) {
         }
     }
 
-    // ---- long press ---------------------------------------------------------
-    if (heldKey_ != 0) {
-        if (!keys.has(heldKey_)) {
-            heldKey_    = 0;
-            holdAction_ = Action::None;
-        } else if (holdAction_ != Action::None && !holdFired_ && now - holdStart_ >= kHoldMs) {
-            holdFired_    = true;  // one-shot: also suppresses auto-repeat
-            repeatAction_ = Action::None;
-            Action a      = holdAction_;
-            heldKey_      = 0;
-            holdAction_   = Action::None;
-            fire(a, now, false);
+    // ---- tap/hold resolution ------------------------------------------------
+    if (pendingKey_ != 0) {
+        if (!keys.has(pendingKey_)) {
+            firePendingTap(now);  // released before the threshold -> tap
+        } else if (now - pendingAt_ >= kHoldMs) {
+            Action a     = pendingHold_;
+            pendingKey_  = 0;
+            pendingTap_  = Action::None;
+            pendingHold_ = Action::None;
+            fire(a, now, false);  // one-shot; releasing the key later sends nothing
         }
     }
 
@@ -134,7 +156,9 @@ void Remote::update(const KeyState& keys, uint32_t now) {
     }
 
     // ---- channel entry idle commit ------------------------------------------
-    if (!chan_.empty() && (int32_t)(now - chanDeadline_) >= 0) {
+    // Held off while a tap/hold key is undecided: BSP pressed just before the
+    // deadline must still be able to cancel instead of racing the auto-commit.
+    if (!chan_.empty() && pendingKey_ == 0 && (int32_t)(now - chanDeadline_) >= 0) {
         commitChannel();
     }
 

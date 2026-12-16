@@ -40,9 +40,16 @@ public:
     // "hold = 900" — held for ms milliseconds (drives auto-repeat / long-press).
     bool hold(const char* combo, uint32_t ms, uint32_t now);
 
+    // Console "keylog on": log every change of the physical keyboard state as
+    // "HW +<ms> raw=<n> fn=<0|1> opt=<0|1> keys=<a,b>" (diagnoses real key presses).
+    void setHwLog(bool on) { hwLog_ = on; }
+
 private:
     static bool parseCombo(const char* combo, Synthetic& out);
-    KeyState readHardware() const;
+    KeyState readHardware(size_t& rawCount) const;
 
     std::vector<Synthetic> synthetic_;
+    bool hwLog_ = false;
+    KeyState lastHw_;
+    uint32_t lastHwAt_ = 0;
 };

@@ -15,7 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from readshot import capture  # noqa: E402
+from readshot import capture, open_port  # noqa: E402
 
 TX_RE = re.compile(r"^TX (.+?) 0x([0-9A-F]{2})(.*)$")
 
@@ -37,10 +37,7 @@ def check(name, cond, detail=""):
 
 class Board:
     def __init__(self, port):
-        import serial
-        self.ser = serial.Serial(port, 115200, timeout=0.05)
-        self.ser.dtr = False
-        self.ser.rts = False
+        self.ser = open_port(port)
         time.sleep(0.3)
         self.buf = ""
 
@@ -172,8 +169,14 @@ def main():
     print("== digits + channel auto-commit ==")
     digits = [("1", 0x04), ("2", 0x05), ("3", 0x06), ("4", 0x08), ("5", 0x09),
               ("6", 0x0A), ("7", 0x0C), ("8", 0x0D), ("9", 0x0E), ("0", 0x11)]
-    for combo, code in digits:
-        tap_expect(board, combo, combo, code)
+    for i, (combo, code) in enumerate(digits):
+        lines, hit = board.cmd_wait(f"tap {combo}", rf"^TX {combo} 0x")
+        tx = parse_tx(hit) if hit else None
+        # Every 5th digit (buffer of 4 full) first commits the previous entry.
+        committed = any("ch-commit" in l for l in lines)
+        ok = tx is not None and tx[1] == code and committed == (i % 4 == 0 and i > 0)
+        check(f"tap {combo:<8} -> {combo} 0x{code:02X}" + (" (after commit)" if i in (4, 8) else ""),
+              ok, f"got {lines!r}")
         board.drain(0.05)
     board.drain(1.6)  # last digit commit
     lines, hit = board.cmd_wait("tap 1", r"^TX 1 0x04")
@@ -188,6 +191,26 @@ def main():
     lines = board.drain(1.7)
     check("no commit after cancel", not any("ch-commit" in l for l in lines), str(lines))
 
+    # E (Exit) cancels the entry like Back does: no OK commit.
+    board.drain(0.2)
+    board.cmd_wait("tap 6", r"^TX 6 0x0A", 1.0)
+    lines, hit = board.cmd_wait("tap e", r"^TX EXIT 0x2D", 1.0)
+    lines += board.drain(1.6)
+    check("E cancels channel entry", hit is not None and
+          not any("ch-commit" in l for l in lines), str(lines))
+
+    # A 5th digit commits the first four before starting a new entry.
+    board.drain(0.2)
+    seen = []
+    for d in "12345":
+        ls, _ = board.cmd_wait(f"tap {d}", rf"^TX {d} 0x", 1.0)
+        seen += ls
+    seen += board.drain(1.8)
+    txs = [l for l in seen if l.startswith("TX ")]
+    want = ["TX 1 0x04 ch=1", "TX 2 0x05 ch=12", "TX 3 0x06 ch=123", "TX 4 0x08 ch=1234",
+            "TX OK 0x68 ch-commit", "TX 5 0x09 ch=5", "TX OK 0x68 ch-commit"]
+    check("5th digit commits first four", txs == want, str(txs))
+
     print("== hold: auto-repeat ==")
     board.drain(0.2)
     board.send("hold = 900")
@@ -199,17 +222,43 @@ def main():
     check("vol hold repeats", len(vol_tx) >= 4, f"{len(vol_tx)} frames: {lines}")
 
     print("== hold: long-press actions ==")
+
+    def tx_names(lines):
+        return [parse_tx(l)[0] for l in lines if parse_tx(l)]
+
+    # A long press sends only the hold code: POWER + PWR OLD would be two
+    # power toggles (TV off and straight back on).
     board.drain(0.2)
     board.send("hold p 850")
     lines, _ = board.wait_for(r"^TX PWR OLD 0x02$", 2.2)
-    names = [parse_tx(l)[0] for l in lines if parse_tx(l)]
-    check("hold P -> POWER then PWR OLD", names[:2] == ["POWER", "PWR OLD"], str(names))
+    lines += board.drain(0.6)  # past the release: it must not add a POWER
+    names = tx_names(lines)
+    check("hold P -> PWR OLD only", names == ["PWR OLD"], str(names))
 
     board.drain(0.2)
     board.send("hold bsp 850")
     lines, _ = board.wait_for(r"^TX EXIT 0x2D$", 2.2)
-    names = [parse_tx(l)[0] for l in lines if parse_tx(l)]
-    check("hold BSP -> BACK then EXIT", names[:2] == ["BACK", "EXIT"], str(names))
+    lines += board.drain(0.6)
+    names = tx_names(lines)
+    check("hold BSP -> EXIT only", names == ["EXIT"], str(names))
+
+    # Tap/hold keys decide on release: a 300 ms press sends POWER at release.
+    board.drain(0.2)
+    t0 = time.time()
+    board.send("hold p 300")
+    lines, hit = board.wait_for(r"^TX POWER 0xE6$", 1.5)
+    dt = time.time() - t0
+    check("short press P -> POWER on release", hit is not None and dt >= 0.25,
+          f"{tx_names(lines)} after {dt:.2f}s")
+
+    # Hold BSP during channel entry cancels it (EXIT, no OK commit).
+    board.drain(0.2)
+    board.cmd_wait("tap 7", r"^TX 7 0x0C", 1.0)
+    board.send("hold bsp 850")
+    lines, _ = board.wait_for(r"^TX EXIT 0x2D$", 2.2)
+    lines += board.drain(1.6)
+    check("hold BSP cancels channel entry", tx_names(lines) == ["EXIT"] and
+          not any("ch-commit" in l for l in lines), str(lines))
 
     print("== arrows repeat ==")
     board.drain(0.2)
@@ -249,6 +298,23 @@ def main():
     board.cmd_wait("tap [", r"^UI PREV PAGE$", 1.0)
     cur = page_now()
     check("[ -> page 0", cur == 0, f"page={cur}")
+
+    print("== idle redraw ==")
+
+    def frames_now():
+        board.drain(0.05)
+        board.send("info")
+        ls, _ = board.wait_for(r"^INFO ", 1.0)
+        info = next((l for l in ls if l.startswith("INFO")), "")
+        m = re.search(r"frames=(\d+)", info)
+        return int(m.group(1)) if m else -1
+
+    board.drain(1.2)  # let toast / key flash / IR pulse animations finish
+    f0 = frames_now()
+    board.drain(1.5)
+    f1 = frames_now()
+    # Only the battery poll (every 5 s) may legitimately repaint while idle.
+    check("no redraw while idle", f0 >= 0 and 0 <= f1 - f0 <= 1, f"frames {f0} -> {f1}")
 
     if args.shots:
         print("== screenshots ==")

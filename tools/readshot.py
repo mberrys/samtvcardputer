@@ -102,6 +102,25 @@ def parse_shot(ser):
     return w, h, rows
 
 
+def open_port(port, timeout=0.05):
+    """Open the Cardputer's USB-Serial/JTAG port without resetting the chip.
+
+    pyserial asserts DTR and RTS when it opens a port; clearing them afterwards
+    is the RTS/DTR sequence the ESP32-S3 USB-Serial/JTAG treats as a reset
+    request, which reboots the firmware and can leave it in ROM download mode.
+    Setting both lines low before open() keeps them low the whole time.
+    """
+    import serial
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = 115200
+    ser.timeout = timeout
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    return ser
+
+
 def capture(ser, out_path, page=None, scale=1):
     """Request a screenshot on an open pyserial port and write a PNG."""
     if page is not None:
@@ -121,10 +140,7 @@ def main():
     ap.add_argument("--page", type=int, default=None)
     ap.add_argument("--scale", type=int, default=2)
     args = ap.parse_args()
-    import serial
-    ser = serial.Serial(args.port, 115200, timeout=0.1)
-    ser.dtr = False
-    ser.rts = False
+    ser = open_port(args.port, timeout=0.1)
     time.sleep(0.2)
     w, h = capture(ser, args.out, page=args.page, scale=args.scale)
     ser.close()

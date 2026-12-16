@@ -34,9 +34,14 @@ REMOTE page                         SMART page                         KEYS page
 - **Smart gestures**
   - Hold `P` → legacy power code (`0x02`, for older TVs that ignore `0xE6`).
   - Hold `BSP` → Exit (tap is Back).
+  - Tap/hold keys (`P`, `BSP`) decide when released: a short press sends the tap
+    code on release, a hold (600 ms) sends only the hold code — never both, so a
+    long press on `P` can't toggle the TV off and straight back on.
   - Hold arrows / volume / channel / seek → auto-repeat with acceleration.
   - Type channel digits → on-screen pending channel `CH 123_` with countdown bar,
-    auto-confirmed with `OK` after 1.3 s; `BSP` cancels the entry.
+    auto-confirmed with `OK` after 1.3 s; `BSP` (Back) or `E` / hold `BSP` (Exit)
+    cancel the entry, any other key confirms it first. A 5th digit confirms the
+    first four and starts a new entry.
 - **Fast screen UI** — one `M5Canvas` sprite blitted in a single SPI push; redraws
   only when state changes or during short animations (pressed-key flash, IR activity
   LED, command toast, channel countdown). 240×135 px: `REMOTE` (visual remote mirror),
@@ -106,9 +111,19 @@ The board is a custom `boards/m5stack-cardputer.json` (StampS3 = ESP32-S3FN8, 8 
 flash, no PSRAM) with `ARDUINO_USB_MODE=1` + `ARDUINO_USB_CDC_ON_BOOT=1` so `Serial`
 is the USB-Serial/JTAG console.
 
+Keyboard and screen tested on a Cardputer ADV (TCA8418 keyboard); `M5Cardputer`
+picks the keyboard reader for the original Cardputer or the ADV automatically.
+
 > If the board stays in ROM download mode after flashing (`boot:0x3 DOWNLOAD` on the
 > serial console), release the `G0` button and power-cycle or tap Reset — a reset
-> with `G0` held always re-enters download mode.
+> with `G0` held always re-enters download mode. `tools/flash.py` recovers from this
+> with a watchdog reset.
+>
+> Opening the port with pyserial's defaults (DTR/RTS asserted, then cleared) is the
+> USB-Serial/JTAG reset sequence: it reboots the firmware and can drop it into
+> download mode. The tools open the port through `open_port()` in
+> `tools/readshot.py`, which sets both lines low before opening; do the same in
+> your own scripts.
 
 ## Layout
 
@@ -135,8 +150,9 @@ The firmware exposes a small line-based console on the USB-Serial/JTAG port
 | Command | Effect |
 |---|---|
 | `ping` | replies `PONG` |
-| `info` | `INFO SAMTV 1.0.0 page=… battery=… tx=… bindings=… display=240x135` |
+| `info` | `INFO SAMTV 1.0.0 page=… battery=… tx=… bindings=… display=240x135 frames=…` |
 | `keys` | prints every binding (`MAP fn+1 -> HDMI 1`) |
+| `keylog on\|off` | logs physical keyboard changes: `HW +<ms> raw=<n> fn=… opt=… keys=…` |
 | `tap <combo>` | injects a key press: `tap w`, `tap fn+1`, `tap opt+2`, `tap space`, `tap bsp` |
 | `hold <combo> <ms>` | injects a held key: `hold = 900` (drives repeat / long-press) |
 | `page <0-2>` | switch UI page |
@@ -154,8 +170,9 @@ python tools/e2e_test.py COM4 --shots docs/shots
 Drives the real firmware on the board through the serial console: boots, checks the
 keymap table, taps every base/fn/opt binding and compares each transmitted Samsung
 code, verifies digit entry + auto-commit + cancel, hold-repeat cadence, long-press
-actions, page switching, and captures screenshots of every page plus the toast and
-channel-entry states.
+actions (hold sends only the hold code, short press fires on release), page
+switching, that the UI does not redraw while idle, and captures screenshots of every
+page plus the toast and channel-entry states.
 
 ## IR code provenance
 

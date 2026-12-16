@@ -86,11 +86,11 @@ void DebugConsole::poll(uint32_t now) {
 }
 
 void DebugConsole::printInfo() {
-    logf("INFO %s %s page=%u battery=%d charging=%d tx=%lu bindings=%u display=%dx%d",
+    logf("INFO %s %s page=%u battery=%d charging=%d tx=%lu bindings=%u display=%dx%d frames=%lu",
          app::kName, app::kVersion, ui_ ? ui_->page() : 0, (int)M5Cardputer.Power.getBatteryLevel(),
          (int)M5Cardputer.Power.isCharging(), (unsigned long)(remote_ ? remote_->txCount() : 0),
          (unsigned)keymap::bindingCount(), (int)M5Cardputer.Display.width(),
-         (int)M5Cardputer.Display.height());
+         (int)M5Cardputer.Display.height(), (unsigned long)(ui_ ? ui_->frames() : 0));
 }
 
 void DebugConsole::handle(const std::string& rawLine, uint32_t now) {
@@ -106,7 +106,11 @@ void DebugConsole::handle(const std::string& rawLine, uint32_t now) {
     } else if (cmd == "info") {
         printInfo();
     } else if (cmd == "help") {
-        logf("CMDS ping info help keys tap <combo> hold <combo> <ms> page <0-2> shot");
+        logf("CMDS ping info help keys keylog <on|off> tap <combo> hold <combo> <ms> page <0-2> shot");
+    } else if (cmd == "keylog") {
+        bool on = lower(arg) != "off" && arg != "0";
+        if (input_) input_->setHwLog(on);
+        logf("ACK keylog %s", on ? "on" : "off");
     } else if (cmd == "tap") {
         if (input_ && !arg.empty() && input_->tap(arg.c_str(), now)) {
             logf("ACK tap %s", arg.c_str());

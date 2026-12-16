@@ -4,7 +4,10 @@
 #include <string.h>
 #include <strings.h>
 
+#include <string>
+
 #include "keymap.h"
+#include "log.h"
 
 namespace {
 
@@ -55,9 +58,10 @@ bool tokenToKey(const char* tok, Input::Synthetic& out) {
 
 }  // namespace
 
-KeyState Input::readHardware() const {
+KeyState Input::readHardware(size_t& rawCount) const {
     KeyState s;
     auto& kb = M5Cardputer.Keyboard;
+    rawCount = kb.keyList().size();
 
     // Read the raw matrix codes (value_first) rather than keysState().word so
     // Shift/CapsLock never change which physical key we see.
@@ -116,7 +120,26 @@ bool Input::hold(const char* combo, uint32_t ms, uint32_t now) {
 }
 
 KeyState Input::poll(uint32_t now) {
-    KeyState s = readHardware();
+    size_t raw = 0;
+    KeyState s = readHardware(raw);
+
+    if (hwLog_ && (s.fn != lastHw_.fn || s.opt != lastHw_.opt || s.keys != lastHw_.keys)) {
+        std::string names;
+        for (uint8_t k : s.keys) {
+            if (!names.empty()) names += ',';
+            switch (k) {
+                case key::Space: names += "space"; break;
+                case key::Enter: names += "enter"; break;
+                case key::Tab: names += "tab"; break;
+                case key::Backspace: names += "bsp"; break;
+                default: names += (char)k; break;
+            }
+        }
+        logf("HW +%lu raw=%u fn=%d opt=%d keys=%s", (unsigned long)(now - lastHwAt_),
+             (unsigned)raw, (int)s.fn, (int)s.opt, names.c_str());
+        lastHw_   = s;
+        lastHwAt_ = now;
+    }
 
     for (auto it = synthetic_.begin(); it != synthetic_.end();) {
         if ((int32_t)(now - it->releaseAt) >= 0) {

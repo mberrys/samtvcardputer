@@ -39,6 +39,15 @@ constexpr uint32_t kToastMs = 900;
 constexpr uint16_t kSegIdle = col::rgb(58, 74, 96);
 constexpr uint16_t kLedRing = col::rgb(70, 88, 112);
 
+// Top-bar layout, right to left: battery % text must fit "100" (3 x 6 px in
+// Font0) inside the 240 px width, so everything else is placed from there.
+constexpr int kBatW   = 22;
+constexpr int kBatH   = 9;
+constexpr int kBatX   = 194;              // text at kBatX+kBatW+5 = 221 .. 238
+constexpr int kLedX   = 184;              // r=4 -> 180 .. 188
+constexpr int kSegX   = 142;              // 3 segments -> 142 .. 176
+constexpr int kSegGap = 12;
+
 struct SmartTile {
     int16_t x, y;
     Action action;
@@ -136,7 +145,7 @@ void Ui::refresh(const Remote& r, uint32_t now) {
                    r.txCount() != snapTxCount_ || r.channelBuffer() != snapChan_ ||
                    r.channelDeadline() != snapChanDeadline_ || battery_ != snapBattery_ ||
                    charging_ != snapCharging_;
-    bool animDue = (int32_t)(now - nextAnimAt_) >= 0;
+    bool animDue = animPending_ && (int32_t)(now - nextAnimAt_) >= 0;
     if (!changed && !animDue) return;
 
     render(r, now);
@@ -150,19 +159,23 @@ void Ui::refresh(const Remote& r, uint32_t now) {
     snapCharging_     = charging_;
     dirty_            = false;
 
-    uint32_t next = 0xFFFFFFFFu;
-    if (r.channelPending()) next = now + 40;  // countdown bar
-    uint32_t flashEnd = r.lastActionAt() + kFlashMs;
-    if ((int32_t)(flashEnd - now) > 0) next = std::min(next, flashEnd);
-    uint32_t pulseEnd = r.txAt() + kFlashMs;
-    if ((int32_t)(pulseEnd - now) > 0) next = std::min(next, pulseEnd);
-    uint32_t toastEnd = r.lastActionAt() + kToastMs;
-    if ((int32_t)(toastEnd - now) > 0) next = std::min(next, toastEnd);
-    nextAnimAt_ = next;
+    // Schedule the next animation frame. "Nothing pending" is an explicit flag:
+    // a 0xFFFFFFFF sentinel compares as already due under wrap-safe arithmetic.
+    animPending_ = false;
+    auto schedule = [&](uint32_t at) {
+        if ((int32_t)(at - now) <= 0) return;
+        if (!animPending_ || (int32_t)(at - nextAnimAt_) < 0) nextAnimAt_ = at;
+        animPending_ = true;
+    };
+    if (r.channelPending()) schedule(now + 40);  // countdown bar
+    schedule(r.lastActionAt() + kFlashMs);        // pressed-key flash
+    if (r.txCount() > 0) schedule(r.txAt() + kFlashMs);  // IR LED pulse
+    schedule(r.lastActionAt() + kToastMs);        // toast
 }
 
 void Ui::render(const Remote& r, uint32_t now) {
     auto& c = *canvas_;
+    ++frames_;
     c.fillSprite(col::Bg);
     drawTopBar(r, now);
     switch (page_) {
@@ -208,7 +221,7 @@ void Ui::drawTopBar(const Remote& r, uint32_t now) {
     } else if (toast) {
         const char* name = actionInfo(r.lastAction()).name;
         c.setFont(&fonts::FreeSansBold9pt7b);
-        if (c.textWidth(name) > 104) c.setFont(&fonts::Font0);
+        if (c.textWidth(name) > kSegX - 4 - x) c.setFont(&fonts::Font0);
         c.setTextDatum(textdatum_t::middle_left);
         c.setTextColor(col::Accent);
         c.drawString(name, x, 9);
@@ -221,7 +234,7 @@ void Ui::drawTopBar(const Remote& r, uint32_t now) {
 
     // Page indicator: rounded segments (clearly distinct from the round IR LED)
     for (uint8_t i = 0; i < kPageCount; ++i) {
-        int sx = 148 + i * 12;
+        int sx = kSegX + i * kSegGap;
         if (i == page_) {
             c.fillRoundRect(sx, 7, 10, 5, 2, col::Accent);
         } else {
@@ -232,15 +245,15 @@ void Ui::drawTopBar(const Remote& r, uint32_t now) {
     // IR activity LED: hollow ring when idle, lit green for ~160 ms after a send
     bool pulsing = (uint32_t)(now - r.txAt()) < kFlashMs && r.txCount() > 0;
     if (pulsing) {
-        c.fillCircle(190, 9, 4, col::Green);
-        c.fillCircle(190, 9, 2, col::rgb(190, 255, 225));
+        c.fillCircle(kLedX, 9, 4, col::Green);
+        c.fillCircle(kLedX, 9, 2, col::rgb(190, 255, 225));
     } else {
-        c.drawCircle(190, 9, 3, kLedRing);
-        c.fillCircle(190, 9, 1, kLedRing);
+        c.drawCircle(kLedX, 9, 3, kLedRing);
+        c.fillCircle(kLedX, 9, 1, kLedRing);
     }
 
     // Battery gauge + percentage
-    int bx = 199, by = 4, bw = 22, bh = 9;
+    int bx = kBatX, by = 4, bw = kBatW, bh = kBatH;
     c.drawRoundRect(bx, by, bw, bh, 2, col::DimLabel);
     c.fillRect(bx + bw, by + 2, 2, 5, col::DimLabel);
     if (battery_ >= 0) {

@@ -9,6 +9,7 @@ class Ui;
 
 // Line-based USB-serial console for development and automated tests:
 //   ping | info | help | keys
+//   keylog <on|off>      log physical keyboard state changes ("HW ..." lines)
 //   tap <combo>          e.g. tap w · tap fn+1 · tap space
 //   hold <combo> <ms>    e.g. hold = 900
 //   page <0..2>

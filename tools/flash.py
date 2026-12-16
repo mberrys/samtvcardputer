@@ -18,12 +18,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def ensure_boot(port, tries=3):
-    import serial
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from readshot import open_port
     for attempt in range(tries):
         try:
-            ser = serial.Serial(port, 115200, timeout=0.05)
-            ser.dtr = False
-            ser.rts = False
+            ser = open_port(port)
         except Exception as exc:  # port may still be re-enumerating
             print("  serial open failed:", exc)
             time.sleep(1.0)

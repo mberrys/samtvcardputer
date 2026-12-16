@@ -30,6 +30,8 @@ private:
     void fire(Action a, uint32_t now, bool repeat);
     void send(uint8_t code);
     void commitChannel();
+    void cancelChannel();
+    void firePendingTap(uint32_t now);
 
     KeyState prev_;
 
@@ -39,11 +41,13 @@ private:
     uint32_t txCount_     = 0;
     uint32_t txAt_        = 0;
 
-    // Key currently being watched for a hold action and/or auto-repeat.
-    uint8_t heldKey_     = 0;
-    Action holdAction_   = Action::None;
-    uint32_t holdStart_  = 0;
-    bool holdFired_      = false;
+    // Tap/hold key (one with a hold binding, e.g. P or BSP) that is down and not
+    // yet decided: released before kHoldMs -> tap action, still down at kHoldMs ->
+    // hold action. Exactly one of the two is sent, never both.
+    uint8_t pendingKey_   = 0;
+    Action pendingTap_    = Action::None;
+    Action pendingHold_   = Action::None;
+    uint32_t pendingAt_   = 0;
 
     uint8_t repeatKey_     = 0;
     Action repeatAction_   = Action::None;

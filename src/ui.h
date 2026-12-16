@@ -20,6 +20,7 @@ public:
     void setPage(uint8_t p);
     void apply(Action uiAction);
     uint8_t page() const { return page_; }
+    uint32_t frames() const { return frames_; }  // rendered frames (debug / e2e idle check)
 
     // Screenshot stream consumed by tools/readshot.py:
     //   SHOTBEG 240 135
@@ -52,7 +53,9 @@ private:
 
     // redraw scheduling
     bool dirty_            = true;
+    bool animPending_      = false;  // nextAnimAt_ is only meaningful while set
     uint32_t nextAnimAt_   = 0;
+    uint32_t frames_       = 0;
     bool loggedKeyLayout_  = false;
 
     // snapshot for change detection
